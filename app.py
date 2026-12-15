@@ -1,66 +1,115 @@
 import streamlit as st
+import pandas as pd
 from datetime import date, timedelta
-from route_engine import find_candidate_routes
-from railway_api import RailwayDataClient
+from railway_api import RailCoreClient, RailCoreError
+from route_engine import build_connection_candidates
 
 st.set_page_config(page_title="Smart Train Finder AI", page_icon="🚆", layout="wide")
-
 st.title("🚆 Smart Train Finder AI")
-st.caption("Indian train discovery • direct journeys • connecting-route planning")
+st.caption("Direct trains • alternative connections • timetable-based planning")
 
 with st.sidebar:
     st.header("Journey details")
-    source = st.text_input("From station (name or code)", "Bhagalpur (BGP)")
-    destination = st.text_input("To station (name or code)", "Puri (PURI)")
+    source_text = st.text_input("From station (name or code)", "Bhagalpur (BGP)")
+    destination_text = st.text_input("To station (name or code)", "Puri (PURI)")
     journey_date = st.date_input("Journey date", value=date.today() + timedelta(days=30), min_value=date.today())
     travel_class = st.selectbox("Class", ["SL", "3A", "3E", "2A", "1A", "CC", "2S"])
     passengers = st.number_input("Passengers", min_value=1, max_value=6, value=2)
-    date_window = st.slider("Search nearby dates (± days)", 0, 3, 1)
-    min_transfer = st.number_input("Minimum transfer time (hours)", min_value=1, max_value=12, value=2)
-    max_transfer = st.number_input("Maximum transfer time (hours)", min_value=2, max_value=24, value=12)
-    search = st.button("🔎 Find trains and alternatives", type="primary", use_container_width=True)
+    date_window = st.slider("Nearby dates (± days)", 0, 3, 0)
+    find_connections = st.checkbox("Search connecting routes", value=True)
+    max_interchanges = st.slider("Interchange stations to test", 2, 8, 3)
+    search = st.button("🔎 Find trains", type="primary", use_container_width=True)
 
-st.info("This starter version includes the route-planning interface. Live seat availability requires a permitted railway-data API key. It will not invent train numbers, schedules, fares, or seat counts.")
+st.warning("This version searches live train-route/timetable data. Fresh seat availability is not included in RailCore's Free plan; compact availability snapshots, if returned, may be stale.")
 
-if search:
-    if not source.strip() or not destination.strip():
-        st.error("Enter both source and destination.")
-    else:
-        client = RailwayDataClient()
-        st.subheader("Search results")
-        if not client.is_configured():
-            st.warning("Live railway data is not connected yet. Add your provider API key as a Streamlit secret named RAILWAY_API_KEY after choosing a provider.")
-            st.markdown("### What will happen after API connection")
-            st.write(f"- Search direct trains from **{source}** to **{destination}**.")
-            st.write(f"- Check {travel_class} availability for **{passengers} passenger(s)** on **{journey_date:%d %b %Y}**.")
-            st.write(f"- Search nearby dates within ±{date_window} day(s).")
-            st.write(f"- Explore connecting routes with {min_transfer}–{max_transfer} hours transfer time.")
-            st.write("- Verify both legs independently before ranking a connection.")
+try:
+    client = RailCoreClient()
+except Exception as e:
+    client = None
+    st.error(str(e))
+
+if search and client:
+    try:
+        with st.spinner("Resolving stations and searching trains..."):
+            src = client.resolve_station(source_text)
+            dst = client.resolve_station(destination_text)
+            st.write(f"**Resolved:** {src['display_name']} ({src['station_code']}) → {dst['display_name']} ({dst['station_code']})")
+            direct = []
+            for offset in range(-date_window, date_window + 1):
+                d = journey_date + timedelta(days=offset)
+                try:
+                    for t in client.trains_between(src["station_code"], dst["station_code"], d.isoformat(), "city"):
+                        t["search_date"] = d.isoformat()
+                        direct.append(t)
+                except RailCoreError as e:
+                    if e.status_code != 404: st.warning(f"Direct search {d}: {e}")
+
+        st.subheader("Direct trains")
+        if direct:
+            rows = []
+            for t in direct:
+                snap = next((x for x in t.get("availability_summary", []) if x.get("class_code") == travel_class), {})
+                rows.append({
+                    "Date": t.get("search_date"),
+                    "Train": f"{t.get('train_number','')} – {t.get('extended_train_name') or t.get('train_name','')}",
+                    "From": f"{t.get('from_station_name','')} ({t.get('from_station_code','')})",
+                    "Departure": t.get("departure_time",""),
+                    "To": f"{t.get('to_station_name','')} ({t.get('to_station_code','')})",
+                    "Arrival": t.get("arrival_time",""),
+                    "Duration (min)": t.get("duration_minutes"),
+                    "Class offered": travel_class in t.get("classes", []),
+                    "Availability snapshot": snap.get("text", "Not provided"),
+                    "Snapshot updated": snap.get("last_updated_at", "Unknown"),
+                    "Fare snapshot (₹)": snap.get("fare", "—"),
+                })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            st.caption("A snapshot is not a fresh seat check. Confirm availability before booking.")
         else:
-            try:
-                result = client.search_journey(
-                    source=source, destination=destination,
-                    journey_date=journey_date.isoformat(),
-                    travel_class=travel_class, passengers=int(passengers),
-                    date_window=date_window,
-                    min_transfer_hours=min_transfer,
-                    max_transfer_hours=max_transfer,
-                )
-                st.json(result)
-            except NotImplementedError as e:
-                st.error(str(e))
-            except Exception as e:
-                st.error(f"Railway provider request failed: {e}")
+            st.info("No direct trains returned for the selected dates.")
+
+        if find_connections:
+            st.subheader("Alternative connecting routes")
+            hubs = [
+                ("Jasidih Junction", "JSME"), ("Kiul Junction", "KIUL"),
+                ("Patna Junction", "PNBE"), ("Howrah Junction", "HWH"),
+                ("Asansol Junction", "ASN"), ("Dhanbad Junction", "DHN"),
+                ("Kharagpur Junction", "KGP"), ("Tatanagar Junction", "TATA"),
+            ][:max_interchanges]
+            candidates = []
+            progress = st.progress(0)
+            for i, (hub_name, hub_code) in enumerate(hubs):
+                progress.progress((i+1)/len(hubs), text=f"Checking {hub_name}")
+                for offset in range(-date_window, date_window+1):
+                    d = journey_date + timedelta(days=offset)
+                    try:
+                        leg1 = client.trains_between(src["station_code"], hub_code, d.isoformat(), "station")
+                        for day_add in (0, 1):
+                            d2 = d + timedelta(days=day_add)
+                            try:
+                                leg2 = client.trains_between(hub_code, dst["station_code"], d2.isoformat(), "station")
+                            except RailCoreError as e:
+                                if e.status_code == 404: continue
+                                raise
+                            candidates.extend(build_connection_candidates(
+                                leg1, leg2, hub_name, hub_code, d.isoformat(), d2.isoformat(), travel_class
+                            ))
+                    except RailCoreError as e:
+                        if e.status_code != 404: st.warning(f"{hub_name}: {e}")
+            progress.empty()
+            if candidates:
+                candidates.sort(key=lambda x: (x["total_duration_minutes"], x["transfer_minutes"]))
+                st.dataframe(pd.DataFrame(candidates[:20]).drop(columns=["total_duration_minutes","transfer_minutes"]), use_container_width=True, hide_index=True)
+                st.caption("Connections are timetable-based candidates, not protected connections. Check both legs and transfer feasibility before booking.")
+            else:
+                st.info("No two-leg candidates found in the selected hubs/date window.")
+
+        with st.expander("API usage and limitations"):
+            st.write("Each successful station lookup or route query consumes API quota. Start with date window 0 and 2–3 interchange stations to conserve the free quota.")
+            st.write("RailCore is an independent data provider, not IRCTC or Indian Railways. This app does not book tickets.")
+    except RailCoreError as e:
+        st.error(f"RailCore API error: {e}")
+    except Exception as e:
+        st.exception(e)
 
 st.divider()
-st.subheader("How alternative routes are evaluated")
-st.markdown("""
-1. Search direct trains first.
-2. Discover practical interchange stations.
-3. Search trains on both legs for the requested date.
-4. Check availability separately for each leg and class.
-5. Reject connections with insufficient or excessive transfer time.
-6. Rank only verified options; label RAC and waitlist clearly.
-""")
-
-st.caption("Booking is not performed here. Use the official IRCTC website/app to verify and book.")
+st.caption("Booking is not performed here. Verify current availability and book through official IRCTC channels.")
