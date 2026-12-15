@@ -1,35 +1,23 @@
-# Smart Train Finder AI
-
-A Streamlit starter app for Indian train search and alternative-route planning.
-
-## Current status
-- UI and journey inputs: implemented.
-- Safe API adapter boundary: created.
-- Connecting-route transfer validation structure: created.
-- Live train search, schedules, fares and seat availability: not yet connected.
-- Booking: intentionally handed off to official IRCTC.
-
-## Run locally (optional)
-```bash
-pip install -r requirements.txt
-streamlit run app.py
-```
-
-## Deploy on Streamlit Community Cloud
-1. Push this repository to GitHub.
-2. Open https://share.streamlit.io/
-3. Select the repository and `app.py`.
-4. Deploy.
-
-## Railway API configuration
-Do not put API keys in source code or commit them to GitHub.
-After selecting a provider and implementing its documented adapter, add secrets in
-Streamlit Cloud -> App -> Settings -> Secrets:
-
+Smart Train Finder AI v2
+Included
+RailCore station lookup (`stations:read`)
+Direct train search (`journeys:read`)
+Nearby-date search
+Candidate two-leg connections via selected interchange stations
+Timetable and class filtering
+Not included
+Fresh seat availability: RailCore documents this as Starter plan or higher and it requires `availability:read`.
+Booking or ticketing.
+Guaranteed missed-connection protection.
+Update your GitHub repository
+Extract this ZIP.
+Open each corresponding file in GitHub and replace its full contents with the file from this folder, then commit to `main`.
+Streamlit Cloud should redeploy automatically.
+Streamlit Secrets
+Keep the API key only in Streamlit Cloud Secrets:
 ```toml
-RAILWAY_API_KEY = "your_key_here"
+RAILWAY_API_KEY = "your_private_key"
 ```
-
-A provider must explicitly support the required endpoints: station lookup,
-trains between stations, train schedule, seat availability by date/class/quota,
-and fare. Confirm API terms and free-tier limits before use.
+The key needs `stations:read` and `journeys:read`. Never commit it to GitHub.
+Free quota
+A search can make multiple successful API calls. Start with date window 0 and 2 interchange stations to conserve your monthly and daily quota.
