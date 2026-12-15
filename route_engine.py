@@ -1,38 +1,54 @@
-def _mins(hhmm):
-    h, m = map(int, hhmm.split(":")[:2])
-    return h * 60 + m
+def _minutes(value):
+    hour, minute = map(int, str(value).split(":")[:2])
+    return hour * 60 + minute
 
-def build_connection_candidates(leg1_trains, leg2_trains, hub_name, hub_code,
-                                date1, date2, travel_class,
+def format_duration(value):
+    if value is None:
+        return "Unknown"
+    minutes = int(value)
+    return f"{minutes // 60}h {minutes % 60:02d}m"
+
+def build_connection_candidates(first_trains, second_trains, hub_code,
+                                first_date, second_date, travel_class,
                                 min_transfer_hours=2, max_transfer_hours=12):
-    """Build timetable-based two-leg candidates; does not claim seat availability."""
-    results = []
-    day_gap = (date2_obj := __import__("datetime").date.fromisoformat(date2)) - __import__("datetime").date.fromisoformat(date1)
-    day_offset = day_gap.days
-    for first in leg1_trains:
-        if travel_class not in first.get("classes", []): continue
-        first_departure = _mins(first.get("departure_time", "00:00"))
+    """Build two-leg candidates from actual timetable search results."""
+    day_offset = (int(second_date[8:10]) - int(first_date[8:10]))
+    # Use real calendar arithmetic across month/year boundaries.
+    from datetime import date
+    day_offset = (date.fromisoformat(second_date) - date.fromisoformat(first_date)).days
+
+    candidates = []
+    for first in first_trains:
+        if travel_class not in (first.get("classes") or []):
+            continue
+        first_start = _minutes(first.get("departure_time", "00:00"))
         first_duration = int(first.get("duration_minutes") or 0)
-        first_arrival_abs = first_departure + first_duration
-        for second in leg2_trains:
-            if travel_class not in second.get("classes", []): continue
-            second_departure_abs = day_offset * 1440 + _mins(second.get("departure_time", "00:00"))
-            transfer = second_departure_abs - first_arrival_abs
+        first_arrival = first_start + first_duration
+
+        for second in second_trains:
+            if travel_class not in (second.get("classes") or []):
+                continue
+            second_departure = day_offset * 1440 + _minutes(second.get("departure_time", "00:00"))
+            transfer = second_departure - first_arrival
             if min_transfer_hours * 60 <= transfer <= max_transfer_hours * 60:
                 second_duration = int(second.get("duration_minutes") or 0)
-                results.append({
-                    "Interchange": f"{hub_name} ({hub_code})",
-                    "First date": date1,
-                    "Train 1": f"{first.get('train_number')} {first.get('train_name','')}",
-                    "Leg 1 time": f"{first.get('departure_time')} → {first.get('arrival_time')}",
-                    "Second date": date2,
-                    "Train 2": f"{second.get('train_number')} {second.get('train_name','')}",
-                    "Leg 2 time": f"{second.get('departure_time')} → {second.get('arrival_time')}",
-                    "Transfer (hours)": round(transfer / 60, 1),
-                    "Total duration (hours)": round((first_duration + transfer + second_duration) / 60, 1),
+                total = first_duration + transfer + second_duration
+                candidates.append({
+                    "Interchange": second.get("from_station_name") or hub_code,
+                    "Interchange code": hub_code,
+                    "First date": first_date,
+                    "Train 1 no.": first.get("train_number", ""),
+                    "Train 1": first.get("extended_train_name") or first.get("train_name", ""),
+                    "Leg 1 timing": f"{first.get('departure_time','')} → {first.get('arrival_time','')}",
+                    "Second date": second_date,
+                    "Train 2 no.": second.get("train_number", ""),
+                    "Train 2": second.get("extended_train_name") or second.get("train_name", ""),
+                    "Leg 2 timing": f"{second.get('departure_time','')} → {second.get('arrival_time','')}",
+                    "Transfer": format_duration(transfer),
+                    "Total journey": format_duration(total),
                     "Class": travel_class,
-                    "Availability": "Not live-checked",
-                    "total_duration_minutes": first_duration + transfer + second_duration,
-                    "transfer_minutes": transfer,
+                    "Seat status": "Not checked (free plan)",
+                    "_total_minutes": total,
+                    "_transfer_minutes": transfer,
                 })
-    return results
+    return candidates
